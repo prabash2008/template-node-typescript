@@ -1,0 +1,76 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  REGISTRY: ${{ secrets.REGISTRY_URL }}   # 192.168.0.9:5000
+  IMAGE_NAME: ${{ gitea.repository }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint --if-present
+
+      - name: Test
+        run: npm test
+        env:
+          DATABASE_URL: postgresql://dev:dev@192.168.0.227:5432/myapp_test
+          REDIS_URL: redis://192.168.0.226:6379
+
+  build-deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    if: gitea.ref == 'refs/heads/main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set image tag
+        id: meta
+        run: echo "tag=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ gitea.sha }}" >> $GITHUB_OUTPUT
+
+      - name: Build Docker image
+        run: docker build -t ${{ steps.meta.outputs.tag }} -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest .
+
+      - name: Push to local registry
+        run: |
+          docker push ${{ steps.meta.outputs.tag }}
+          docker push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+
+      - name: Deploy to Docker host
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.DEPLOY_HOST }}
+          username: ${{ secrets.DEPLOY_USER }}
+          key: ${{ secrets.DEPLOY_SSH_KEY }}
+          script: |
+            docker pull ${{ steps.meta.outputs.tag }}
+            docker stop myapp || true
+            docker rm myapp || true
+            docker run -d \
+              --name myapp \
+              --restart unless-stopped \
+              --network traefik-proxy \
+              -e NODE_ENV=production \
+              -e DATABASE_URL=postgresql://prod_user:PROD_PASS@192.168.0.227:5432/myapp_prod \
+              -e REDIS_URL=redis://192.168.0.226:6379 \
+              --label "traefik.enable=true" \
+              --label "traefik.http.routers.myapp.rule=Host(\`myapp.local\`)" \
+              --label "traefik.http.services.myapp.loadbalancer.server.port=3000" \
+              ${{ steps.meta.outputs.tag }}
