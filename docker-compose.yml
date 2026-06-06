@@ -1,0 +1,24 @@
+version: "3.9"
+
+# Dev compose — hot reload, local DB connections
+services:
+  app:
+    build:
+      context: .
+      target: builder        # use the builder stage for dev (has devDeps)
+    volumes:
+      - .:/app
+      - /app/node_modules    # don't override node_modules with host
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgresql://dev:dev@192.168.0.227:5432/myapp_dev
+      REDIS_URL: redis://192.168.0.226:6379
+    command: npm run dev      # expects a "dev" script with ts-node or tsx --watch
+    networks:
+      - dev-internal
+
+networks:
+  dev-internal:
+    external: true
